@@ -6,32 +6,41 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from click.testing import CliRunner
 
 from freelance_cli.cli import main
 from freelance_cli.config import Config
 from packages.tracking.profitability import ProfitabilityCalculator
 from packages.work.manager import WorkManager
-from packages.work.models import WorkStatus
+from packages.work.models import WorkSession, WorkStatus
 from packages.workspace.manager import WorkspaceManager
 
 
 class FakeAIDev:
     """Small deterministic implementation of the ai-dev JSON contract."""
 
-    def __init__(self, validation_statuses: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        validation_statuses: list[str] | None = None,
+        telemetry: list[dict[str, Any]] | None = None,
+    ) -> None:
         self.calls: list[tuple[str, ...]] = []
         self.validation_statuses = validation_statuses or ["success"]
         self.telemetry_calls = 0
+        self.telemetry = telemetry
 
     def __call__(self, _project: Path, *arguments: str) -> dict[str, Any]:
         self.calls.append(arguments)
         if arguments == ("telemetry", "status"):
             self.telemetry_calls += 1
+            if self.telemetry is not None:
+                return self.telemetry[self.telemetry_calls - 1]
             if self.telemetry_calls == 1:
                 return {
                     "status": "success",
                     "summary": {
+                        "sessions": 1,
                         "input_tokens": 100,
                         "cached_input_tokens": 20,
                         "cache_write_input_tokens": 0,
@@ -43,6 +52,7 @@ class FakeAIDev:
             return {
                 "status": "success",
                 "summary": {
+                    "sessions": 2,
                     "input_tokens": 160,
                     "cached_input_tokens": 30,
                     "cache_write_input_tokens": 0,
@@ -123,6 +133,7 @@ def test_finish_records_validation_time_tokens_and_cost(tmp_path: Path) -> None:
     assert finished.total_tokens == 80
     assert finished.ai_costs == {"USD": 0.25}
     assert finished.ai_cost_pln == 1.0
+    assert finished.ai_cost_source == "measured"
     assert finished.finished_at is not None
 
     stored = manager.get(started.id)
@@ -132,6 +143,7 @@ def test_finish_records_validation_time_tokens_and_cost(tmp_path: Path) -> None:
     assert job_dir is not None
     profitability = ProfitabilityCalculator().calculate("JOB-001", job_dir)
     assert profitability.ai_costs_pln == 1.0
+    assert profitability.ai_cost_source == "measured"
 
 
 def test_needs_fix_session_can_resume_with_acknowledged_context(tmp_path: Path) -> None:
@@ -200,3 +212,94 @@ def test_work_cli_start_status_list_and_finish(
     assert json.loads(status.output)["status"] == "ACTIVE"
     assert len(json.loads(listed.output)) == 1
     assert json.loads(finished.output)["status"] == "VERIFIED"
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "expected", "source"),
+    [
+        ({}, {"estimated_costs": {"PLN": 0}}, 0.0, "measured"),
+        ({}, {"estimated_costs": {"PLN": 3}}, 3.0, "measured"),
+        ({"estimated_costs": {"PLN": 3}}, {"estimated_costs": {"PLN": 3}}, None, "unknown"),
+        ({}, {"estimated_costs": {"PLN": 0}, "output_tokens": None}, None, "unknown"),
+        ({}, {"estimated_costs": {"PLN": True}}, None, "unknown"),
+        ({}, {"estimated_costs": {"USD": float("nan")}}, None, "unknown"),
+        ({}, {"estimated_costs": {"EUR": 1}}, None, "unknown"),
+        ({}, {"sessions": 2, "estimated_costs": {"PLN": 3}}, None, "unknown"),
+        ({}, {}, None, "unknown"),
+        ({"input_tokens": None}, {"estimated_costs": {"PLN": 3}}, None, "unknown"),
+        ({}, {"input_tokens": 100}, 0.0012, "estimated"),
+    ],
+)
+def test_finish_cost_requires_complete_telemetry(
+    tmp_path: Path,
+    before: dict[str, Any],
+    after: dict[str, Any],
+    expected: float | None,
+    source: str,
+) -> None:
+    zero_usage = {
+        "input_tokens": 0,
+        "cached_input_tokens": 0,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 0,
+        "reasoning_tokens": 0,
+        "estimated_costs": {},
+    }
+    fake = FakeAIDev(
+        telemetry=[
+            {"status": "success", "summary": {**zero_usage, "sessions": 0, **before}},
+            {"status": "success", "summary": {**zero_usage, "sessions": 1, **after}},
+        ]
+    )
+    manager = make_work_manager(tmp_path, fake)
+    started = manager.start("JOB-001", "Fix parser")
+
+    assert started.ai_cost_pln is None
+    session = manager.get(manager.finish(started.id).id)
+    assert session.ai_cost_pln == expected
+    assert session.ai_cost_source == source
+
+
+def test_failed_telemetry_report_cannot_produce_measured_cost(tmp_path: Path) -> None:
+    fake = FakeAIDev(
+        telemetry=[
+            {"status": "failed", "summary": {}},
+            {"status": "success"},
+        ]
+    )
+    manager = make_work_manager(tmp_path, fake)
+    started = manager.start("JOB-001", "Fix parser")
+    session = manager.finish(started.id)
+    assert session.ai_cost_pln is None
+    assert session.ai_cost_source == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("prior_costs", "costs", "amount", "expected"),
+    [
+        ({}, {"PLN": 0}, 0.0, 0.0),
+        ({"PLN": 2}, {"PLN": 0}, 0.0, None),
+        ({"PLN": 2}, {"PLN": 3}, 3.0, 3.0),
+        (None, {"PLN": 3}, 3.0, None),
+        ({}, {}, 0.0, None),
+    ],
+)
+def test_legacy_work_cost_requires_evidence(
+    prior_costs: dict[str, float] | None,
+    costs: dict[str, float],
+    amount: float,
+    expected: float | None,
+) -> None:
+    session = WorkSession.from_dict(
+        {
+            "id": "WORK-0001",
+            "job_id": "JOB-001",
+            "status": "VERIFIED",
+            "finished_at": "2026-12-03T00:00:00+00:00",
+            "telemetry_baseline": {"estimated_costs": prior_costs},
+            "ai_costs": costs,
+            "ai_cost_pln": amount,
+        }
+    )
+    assert session.ai_cost_pln == expected
+    assert session.ai_cost_source == ("unknown" if expected is None else "measured")

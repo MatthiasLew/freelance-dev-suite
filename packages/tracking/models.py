@@ -6,6 +6,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any
 
+from packages.ai_cost.amounts import CostSource
+
 
 @dataclass
 class TimeEntry:
@@ -82,36 +84,45 @@ class ProfitabilityReport:
     client: str
     quote_price_pln: float
     total_tracked_hours: float
-    effective_hourly_rate_pln: float
+    effective_hourly_rate_pln: float | None
     estimated_hours: float
     hours_variance_percent: float
-    ai_costs_pln: float
-    net_profit_pln: float
-    profit_margin_percent: float
+    ai_costs_pln: float | None
+    net_profit_pln: float | None
+    profit_margin_percent: float | None
     created_at: str = field(default_factory=lambda: datetime.now().astimezone().isoformat())
     schema_version: str = "1.0"
+    ai_cost_source: CostSource = "unknown"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ProfitabilityReport:
+        source = data.get("ai_cost_source")
         return cls(
             job_id=str(data["job_id"]),
+            ai_cost_source=source if source in ("measured", "estimated") else "unknown",
             client=str(data.get("client", "")),
             quote_price_pln=float(data.get("quote_price_pln", 0.0)),
             total_tracked_hours=float(data.get("total_tracked_hours", 0.0)),
-            effective_hourly_rate_pln=float(data.get("effective_hourly_rate_pln", 0.0)),
+            effective_hourly_rate_pln=_nullable_float(data.get("effective_hourly_rate_pln")),
             estimated_hours=float(data.get("estimated_hours", 0.0)),
             hours_variance_percent=float(data.get("hours_variance_percent", 0.0)),
-            ai_costs_pln=float(data.get("ai_costs_pln", 0.0)),
-            net_profit_pln=float(data.get("net_profit_pln", 0.0)),
-            profit_margin_percent=float(data.get("profit_margin_percent", 0.0)),
+            ai_costs_pln=_nullable_float(data.get("ai_costs_pln")),
+            net_profit_pln=_nullable_float(data.get("net_profit_pln")),
+            profit_margin_percent=_nullable_float(data.get("profit_margin_percent")),
             created_at=str(data.get("created_at", datetime.now().astimezone().isoformat())),
         )
 
+    def _cost_label(self) -> str:
+        if self.ai_costs_pln is None:
+            return "unavailable"
+        return f"{self.ai_costs_pln:.2f} PLN ({self.ai_cost_source})"
+
     def to_markdown(self) -> str:
         """Render markdown profitability report."""
+        rate = _format_metric(self.effective_hourly_rate_pln, 2, " PLN/h")
         lines = [
             f"# Profitability Report: {self.job_id}",
             "",
@@ -120,32 +131,45 @@ class ProfitabilityReport:
             "",
             "## Summary Metrics",
             f"- **Quote Price:** {self.quote_price_pln:.2f} PLN",
-            f"- **AI & Tooling Costs:** {self.ai_costs_pln:.2f} PLN",
-            f"- **Net Profit:** {self.net_profit_pln:.2f} PLN",
-            f"- **Profit Margin:** {self.profit_margin_percent:.1f}%",
+            f"- **AI & Tooling Costs:** {self._cost_label()}",
+            f"- **Net Profit:** {_format_metric(self.net_profit_pln, 2, ' PLN')}",
+            f"- **Profit Margin:** {_format_metric(self.profit_margin_percent, 1, '%')}",
             "",
             "## Time & Rates",
             f"- **Tracked Hours:** {self.total_tracked_hours:.2f}h",
             f"- **Estimated Hours:** {self.estimated_hours:.2f}h",
             f"- **Hours Variance:** {self.hours_variance_percent:+.1f}%",
-            f"- **Effective Hourly Rate:** {self.effective_hourly_rate_pln:.2f} PLN/h",
+            f"- **Effective Hourly Rate:** {rate}",
             "",
         ]
         return "\n".join(lines)
 
     def summary(self) -> str:
+        rate = _format_metric(self.effective_hourly_rate_pln, 0, " PLN/h")
+        profit = _format_metric(self.net_profit_pln, 0, " PLN")
+        if self.profit_margin_percent is not None:
+            profit += f" ({self.profit_margin_percent:.1f}%)"
         lines = [
             f"PROFITABILITY SUMMARY — {self.job_id} ({self.client})",
             f"  Revenue (Quote):        {self.quote_price_pln:.0f} PLN",
-            f"  AI & Expenses:          {self.ai_costs_pln:.2f} PLN",
-            (
-                f"  Net Profit:             {self.net_profit_pln:.0f} PLN "
-                f"({self.profit_margin_percent:.1f}%)"
-            ),
+            f"  AI & Expenses:          {self._cost_label()}",
+            f"  Net Profit:             {profit}",
             (
                 f"  Time Tracked:           {self.total_tracked_hours:.2f}h "
                 f"(Est: {self.estimated_hours:.1f}h)"
             ),
-            f"  Effective Hourly Rate:  {self.effective_hourly_rate_pln:.0f} PLN/h",
+            f"  Effective Hourly Rate:  {rate}",
         ]
         return "\n".join(lines)
+
+
+def _nullable_float(value: Any) -> float | None:
+    return None if value is None else float(value)
+
+
+def round_metric(value: float | None, decimals: int) -> float | None:
+    return None if value is None else round(value, decimals)
+
+
+def _format_metric(value: float | None, decimals: int, unit: str) -> str:
+    return "unavailable" if value is None else f"{value:.{decimals}f}{unit}"

@@ -230,6 +230,19 @@ Configure Cursor (`~/.cursor/mcp.json`) or Claude Desktop:
 
 The server provides 9 specialized tools: `list_jobs`, `get_job_status`, `get_requirements`, `get_scope_changes`, `get_work_sessions`, `get_profitability`, `get_timeline`, `create_job`, and `check_scope`. All tool responses automatically redact sensitive API keys and secrets.
 
+## Profitability cost source
+
+Profitability reports (`freelance stats <JOB-ID> --json` and MCP `get_profitability`)
+include `ai_cost_source`. A complete cost from work-session telemetry is `measured`,
+including an explicit zero. Cumulative telemetry can establish that amount when a
+single added usage record contributes a distinct cost. A cost based on pricing applied to recorded usage or on
+the whole-job intake estimate is `estimated`. If any session is open or lacks a
+usable cost, the report uses the whole-job estimate when available. It reads
+`cost_pln_expected` first and accepts `estimated_cost_pln` from older analyses.
+With source `unknown`, the AI cost, net profit, profit margin, and effective hourly
+rate are `null`. Work-session JSON also includes `ai_cost_source` and uses `null`
+for an unavailable `ai_cost_pln`.
+
 ## Safe Mutation UX & Diagnostics
 
 All state-mutating commands support:

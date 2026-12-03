@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from freelance_cli.config import Config
+from packages.ai_cost.amounts import cost_amount, currency_costs
 from packages.intake.analyzer import _run_ai_dev
 from packages.requirements.models import RequirementsSpec
 from packages.scope.detector import ScopeChangeDetector
@@ -154,7 +155,8 @@ class WorkManager:
             setattr(session, field, int(usage[field]))
         session.total_tokens = session.input_tokens + session.output_tokens
         session.ai_costs = dict(usage["estimated_costs"])
-        session.ai_cost_pln = float(usage["ai_cost_pln"])
+        session.ai_cost_pln = usage["ai_cost_pln"]
+        session.ai_cost_source = usage["ai_cost_source"]
         session.validation_status = str(validation.get("status", "failed"))
         session.validation_summary = self._compact_validation(validation)
         session.status = (
@@ -212,6 +214,9 @@ class WorkManager:
         session.validation_status = "not_run"
         session.validation_summary = {}
         session.finished_at = None
+        session.ai_costs = {}
+        session.ai_cost_pln = None
+        session.ai_cost_source = "unknown"
         session.updated_at = datetime.now().astimezone().isoformat()
         save_work_session(session, job_dir)
         return session
@@ -286,7 +291,7 @@ class WorkManager:
     def _telemetry_snapshot(self, repository: Path) -> dict[str, Any]:
         try:
             report = self.ai_dev_runner(repository, "telemetry", "status")
-            summary = report.get("summary", {})
+            summary = report.get("summary") if report.get("status") == "success" else None
             return dict(summary) if isinstance(summary, dict) else {}
         except (OSError, RuntimeError, ValueError):
             return {}
@@ -326,33 +331,56 @@ class WorkManager:
         config: Config,
         model_name: str,
     ) -> dict[str, Any]:
-        delta: dict[str, Any] = {}
+        delta: dict[str, Any] = {
+            **dict.fromkeys(_TOKEN_FIELDS, 0),
+            "estimated_costs": {},
+            "ai_cost_pln": None,
+            "ai_cost_source": "unknown",
+        }
+        complete = True
         for field in _TOKEN_FIELDS:
-            before = baseline.get(field, 0)
-            after = current.get(field, 0)
-            before_value = before if isinstance(before, int) and not isinstance(before, bool) else 0
-            after_value = after if isinstance(after, int) and not isinstance(after, bool) else 0
-            delta[field] = max(0, after_value - before_value)
+            before = baseline.get(field)
+            after = current.get(field)
+            if type(before) is int and type(after) is int and 0 <= before <= after:
+                delta[field] = after - before
+            else:
+                complete = False
 
-        before_costs = baseline.get("estimated_costs", {})
-        after_costs = current.get("estimated_costs", {})
-        before_dict = before_costs if isinstance(before_costs, dict) else {}
-        after_dict = after_costs if isinstance(after_costs, dict) else {}
+        # Cumulative cost totals can only identify coverage for one added row.
+        before_count = baseline.get("sessions")
+        after_count = current.get("sessions")
+        if (
+            not complete
+            or type(before_count) is not int
+            or type(after_count) is not int
+            or before_count < 0
+            or after_count != before_count + 1
+        ):
+            return delta
+
+        before_costs = currency_costs(baseline.get("estimated_costs"))
+        after_costs = currency_costs(current.get("estimated_costs"))
+        if (
+            before_costs is None
+            or after_costs is None
+            or any(
+                after_costs.get(currency, -1) < amount for currency, amount in before_costs.items()
+            )
+        ):
+            return delta
         costs = {
-            str(currency): round(max(0.0, float(amount) - float(before_dict.get(currency, 0.0))), 8)
-            for currency, amount in after_dict.items()
-            if isinstance(amount, int | float) and not isinstance(amount, bool)
+            currency: round(amount - before_costs.get(currency, 0.0), 8)
+            for currency, amount in after_costs.items()
+            if currency not in before_costs or amount > before_costs[currency]
         }
 
-        ai_cost_pln = float(costs.get("PLN", 0.0))
-        ai_cost_pln += float(costs.get("USD", 0.0)) * config.usd_to_pln_rate
-        if not costs and (delta["input_tokens"] or delta["output_tokens"]):
+        source = "measured"
+        if not after_costs and (delta["input_tokens"] or delta["output_tokens"]):
             from packages.ai_cost.pricing import calculate_cost, get_model, load_model_pricing
 
             pricing_path = Path(config.model_pricing_path) if config.model_pricing_path else None
             try:
-                pricing = load_model_pricing(pricing_path)
-                model = get_model(model_name, pricing)
+                model = get_model(model_name, load_model_pricing(pricing_path))
                 usd = calculate_cost(
                     model,
                     input_tokens=delta["input_tokens"],
@@ -360,10 +388,18 @@ class WorkManager:
                     cached_tokens=delta["cached_input_tokens"],
                     reasoning_tokens=delta["reasoning_tokens"],
                 )
-                costs = {"USD": round(usd, 8)}
-                ai_cost_pln = usd * config.usd_to_pln_rate
-            except ValueError:
-                pass
-        delta["estimated_costs"] = costs
-        delta["ai_cost_pln"] = round(ai_cost_pln, 4)
+            except (OSError, ValueError):
+                return delta
+            costs = {"USD": round(usd, 8)}
+            source = "estimated"
+
+        if len(costs) == 1:
+            rate = cost_amount(config.usd_to_pln_rate)
+            if "USD" in costs and not rate:
+                return delta
+            amount = cost_amount(costs.get("PLN", 0.0) + costs.get("USD", 0.0) * (rate or 0.0))
+            if amount is not None:
+                delta["estimated_costs"] = costs
+                delta["ai_cost_pln"] = round(amount, 4)
+                delta["ai_cost_source"] = source
         return delta

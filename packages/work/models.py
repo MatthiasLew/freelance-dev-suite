@@ -7,6 +7,8 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
+from packages.ai_cost.amounts import CostSource, cost_amount, currency_costs
+
 
 class WorkStatus(StrEnum):
     """Lifecycle of a concrete development task."""
@@ -39,7 +41,7 @@ class WorkSession:
     reasoning_tokens: int = 0
     total_tokens: int = 0
     ai_costs: dict[str, float] = field(default_factory=dict)
-    ai_cost_pln: float = 0.0
+    ai_cost_pln: float | None = None
     validation_status: str = "not_run"
     validation_summary: dict[str, Any] = field(default_factory=dict)
     context_fingerprint: str | None = None
@@ -48,6 +50,7 @@ class WorkSession:
     updated_at: str = field(default_factory=lambda: datetime.now().astimezone().isoformat())
     finished_at: str | None = None
     schema_version: str = "1.0"
+    ai_cost_source: CostSource = "unknown"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -55,6 +58,30 @@ class WorkSession:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> WorkSession:
         """Load a session while accepting files from earlier schema revisions."""
+        status = str(data.get("status", WorkStatus.ACTIVE.value))
+        baseline = dict(data.get("telemetry_baseline", {}))
+        costs = currency_costs(data.get("ai_costs"))
+        amount = cost_amount(data.get("ai_cost_pln"))
+        source: CostSource = "unknown"
+        if (
+            status in {WorkStatus.VERIFIED.value, WorkStatus.NEEDS_FIX.value}
+            and isinstance(data.get("finished_at"), str)
+            and data["finished_at"]
+            and amount is not None
+            and costs
+        ):
+            saved_source = data.get("ai_cost_source")
+            if saved_source in ("estimated", "measured"):
+                source = saved_source
+            elif "ai_cost_source" not in data:
+                # Legacy snapshots could turn missing costs into a placeholder zero.
+                prior_costs = currency_costs(baseline.get("estimated_costs"))
+                if prior_costs is not None and (
+                    (amount > 0 and any(costs.values()))
+                    or (amount == 0 and not prior_costs and not any(costs.values()))
+                ):
+                    source = "measured"
+
         return cls(
             id=str(data["id"]),
             job_id=str(data["job_id"]),
@@ -62,7 +89,7 @@ class WorkSession:
             repository=str(data.get("repository", "")),
             agent=str(data.get("agent", "generic")),
             model=str(data.get("model", "")),
-            status=str(data.get("status", WorkStatus.ACTIVE.value)),
+            status=status,
             related_requirements=[str(item) for item in data.get("related_requirements", [])],
             scope_classification=str(data.get("scope_classification", "")),
             scope_change_id=data.get("scope_change_id"),
@@ -74,12 +101,13 @@ class WorkSession:
             output_tokens=int(data.get("output_tokens", 0)),
             reasoning_tokens=int(data.get("reasoning_tokens", 0)),
             total_tokens=int(data.get("total_tokens", 0)),
-            ai_costs={str(key): float(value) for key, value in data.get("ai_costs", {}).items()},
-            ai_cost_pln=float(data.get("ai_cost_pln", 0.0)),
+            ai_costs=costs or {},
+            ai_cost_pln=amount if source != "unknown" else None,
+            ai_cost_source=source,
             validation_status=str(data.get("validation_status", "not_run")),
             validation_summary=dict(data.get("validation_summary", {})),
             context_fingerprint=data.get("context_fingerprint"),
-            telemetry_baseline=dict(data.get("telemetry_baseline", {})),
+            telemetry_baseline=baseline,
             started_at=str(data.get("started_at", "")),
             updated_at=str(data.get("updated_at", "")),
             finished_at=data.get("finished_at"),
