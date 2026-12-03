@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
+import pytest
 from click.testing import CliRunner
 
 from freelance_cli.cli import main
@@ -156,6 +158,7 @@ class TestTimeTrackerAndProfitability:
         assert report.quote_price_pln == 2000.0
         assert report.total_tracked_hours == 8.0  # 480 min = 8h
         assert report.ai_costs_pln == 40.0
+        assert report.ai_cost_source == "estimated"
         assert report.net_profit_pln == 1960.0
         assert report.effective_hourly_rate_pln == 245.0  # 1960 / 8
         assert report.hours_variance_percent == -20.0  # (8 - 10)/10 * 100
@@ -231,3 +234,77 @@ class TestTrackingCLI:
         assert stats_json.exit_code == 0
         s_data = json.loads(stats_json.output)
         assert s_data["job_id"] == "JOB-001"
+
+
+@pytest.mark.parametrize(
+    ("session_updates", "estimate", "expected", "source"),
+    [
+        ({}, {"cost_pln_expected": 12}, 5.0, "measured"),
+        ({"ai_cost_pln": 0, "ai_costs": {"PLN": 0}}, None, 0.0, "measured"),
+        ({"job_id": "JOB-999"}, None, None, "unknown"),
+        ({"status": "ACTIVE"}, {"cost_pln_expected": 12}, 12.0, "estimated"),
+        ({"status": "ACTIVE"}, None, None, "unknown"),
+        ({"ai_cost_pln": None}, {"estimated_cost_pln": 15}, 15.0, "estimated"),
+        ({"ai_costs": {}}, None, None, "unknown"),
+        ("invalid json", {"cost_pln_expected": 12}, 12.0, "estimated"),
+        ("invalid json", None, None, "unknown"),
+        (None, {"cost_pln_expected": 0, "estimated_cost_pln": 15}, 0.0, "estimated"),
+        (None, {"cost_pln_expected": True, "estimated_cost_pln": "15"}, 15.0, "estimated"),
+        (None, {"cost_pln_expected": float("inf")}, None, "unknown"),
+        (None, None, None, "unknown"),
+    ],
+)
+def test_cost_source_controls_profit(
+    tmp_path: Path,
+    session_updates: dict[str, Any] | str | None,
+    estimate: dict[str, Any] | None,
+    expected: float | None,
+    source: str,
+) -> None:
+    analysis = tmp_path / "analysis"
+    analysis.mkdir()
+    (analysis / "estimate.json").write_text('{"price_pln": 100}', encoding="utf-8")
+    if estimate is not None:
+        (analysis / "ai-cost.json").write_text(json.dumps(estimate), encoding="utf-8")
+
+    if session_updates is not None:
+        sessions = tmp_path / "work" / "sessions"
+        sessions.mkdir(parents=True)
+        if isinstance(session_updates, str):
+            contents = session_updates
+        else:
+            contents = json.dumps(
+                {
+                    "id": "WORK-0001",
+                    "job_id": "JOB-001",
+                    "status": "VERIFIED",
+                    "finished_at": "2026-12-03T00:00:00+00:00",
+                    "ai_cost_pln": 5,
+                    "ai_costs": {"PLN": 5},
+                    "ai_cost_source": "measured",
+                    **session_updates,
+                }
+            )
+        (sessions / "WORK-0001.json").write_text(contents, encoding="utf-8")
+        if source != "measured":
+            (sessions / "WORK-0002.json").write_text(
+                '{"id":"WORK-0002","job_id":"JOB-001","status":"VERIFIED",'
+                '"finished_at":"2026-12-03T00:00:00+00:00","ai_cost_pln":2,'
+                '"ai_costs":{"PLN":2},"ai_cost_source":"measured"}',
+                encoding="utf-8",
+            )
+
+    report = ProfitabilityCalculator().calculate("JOB-001", tmp_path)
+    assert report.ai_cost_source == source
+    assert report.ai_costs_pln == expected
+    assert report.net_profit_pln == (None if expected is None else 100 - expected)
+    persisted = json.loads((analysis / "profitability.json").read_text(encoding="utf-8"))
+    assert ProfitabilityReport.from_dict(persisted).to_dict() == persisted
+    if expected is None:
+        assert report.profit_margin_percent is None
+        assert report.effective_hourly_rate_pln is None
+        assert "unavailable" in report.summary()
+        assert "**Net Profit:** unavailable" in report.to_markdown()
+    else:
+        assert f"({source})" in report.summary()
+        assert f"({source})" in report.to_markdown()

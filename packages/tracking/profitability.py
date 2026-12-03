@@ -4,14 +4,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from packages.ai_cost.amounts import CostSource, cost_amount
 from packages.storage_utils import (
     StateError,
     atomic_write_json,
     atomic_write_text,
     safe_read_json,
 )
+from packages.work.storage import load_work_session, sessions_dir
 
-from .models import ProfitabilityReport, TimeLog
+from .models import ProfitabilityReport, TimeLog, round_metric
 
 
 class ProfitabilityCalculator:
@@ -40,25 +42,7 @@ class ProfitabilityCalculator:
             except (OSError, StateError, ValueError):
                 pass
 
-        # 2. Prefer measured work-session costs. Fall back to the intake estimate
-        # only for jobs that do not have work-session telemetry yet.
-        session_files = list((job_dir / "work" / "sessions").glob("WORK-*.json"))
-        ai_costs = 0.0
-        if session_files:
-            for session_file in session_files:
-                try:
-                    session_data = safe_read_json(session_file)
-                    ai_costs += float(session_data.get("ai_cost_pln", 0.0))
-                except (OSError, StateError, ValueError, TypeError):
-                    continue
-        else:
-            ai_cost_file = job_dir / "analysis" / "ai-cost.json"
-            try:
-                if ai_cost_file.exists():
-                    cost_data = safe_read_json(ai_cost_file)
-                    ai_costs = float(cost_data.get("estimated_cost_pln", 0.0))
-            except (OSError, StateError, ValueError, TypeError):
-                ai_costs = 0.0
+        ai_costs, ai_cost_source = self._ai_cost(job_id, job_dir)
 
         # 3. Tracked Time from time-log.json
         time_log_file = job_dir / "work" / "time-log.json"
@@ -72,9 +56,11 @@ class ProfitabilityCalculator:
                 pass
 
         # 4. Metrics calculation
-        net_profit = quote_price - ai_costs
-        profit_margin = (net_profit / quote_price * 100.0) if quote_price > 0 else 0.0
-        effective_rate = (net_profit / tracked_hours) if tracked_hours > 0 else 0.0
+        net_profit = None if ai_costs is None else quote_price - ai_costs
+        profit_margin = effective_rate = None
+        if net_profit is not None:
+            profit_margin = net_profit / quote_price * 100.0 if quote_price > 0 else 0.0
+            effective_rate = net_profit / tracked_hours if tracked_hours > 0 else 0.0
         variance = (
             ((tracked_hours - estimated_hours) / estimated_hours * 100.0)
             if estimated_hours > 0
@@ -86,17 +72,53 @@ class ProfitabilityCalculator:
             client=client,
             quote_price_pln=quote_price,
             total_tracked_hours=tracked_hours,
-            effective_hourly_rate_pln=round(effective_rate, 2),
+            effective_hourly_rate_pln=round_metric(effective_rate, 2),
             estimated_hours=estimated_hours,
             hours_variance_percent=round(variance, 1),
-            ai_costs_pln=round(ai_costs, 2),
-            net_profit_pln=round(net_profit, 2),
-            profit_margin_percent=round(profit_margin, 1),
+            ai_costs_pln=round_metric(ai_costs, 2),
+            ai_cost_source=ai_cost_source,
+            net_profit_pln=round_metric(net_profit, 2),
+            profit_margin_percent=round_metric(profit_margin, 1),
         )
 
         # 5. Persist artifacts
         self.save_report(report, job_dir)
         return report
+
+    @staticmethod
+    def _ai_cost(job_id: str, job_dir: Path) -> tuple[float | None, CostSource]:
+        # Use the complete session total, or the whole-job intake estimate.
+        # Never add a partial total to the intake estimate.
+        try:
+            paths = [
+                path
+                for path in sessions_dir(job_dir).iterdir()
+                if path.name.startswith("WORK-") and path.suffix == ".json"
+            ]
+            total = 0.0
+            source: CostSource = "measured"
+            for path in paths:
+                session = load_work_session(path)
+                if session.job_id != job_id.upper() or session.ai_cost_pln is None:
+                    break
+                total += session.ai_cost_pln
+                if session.ai_cost_source == "estimated":
+                    source = "estimated"
+            else:
+                if paths and cost_amount(total) is not None:
+                    return total, source
+        except (OSError, StateError, ValueError, TypeError, KeyError, OverflowError):
+            pass
+
+        try:
+            estimate = safe_read_json(job_dir / "analysis" / "ai-cost.json")
+        except (OSError, StateError, ValueError):
+            return None, "unknown"
+        for key in ("cost_pln_expected", "estimated_cost_pln"):
+            amount = cost_amount(estimate.get(key))
+            if amount is not None:
+                return amount, "estimated"
+        return None, "unknown"
 
     def save_report(self, report: ProfitabilityReport, job_dir: Path) -> dict[str, Path]:
         """Save report JSON and Markdown in analysis directory."""

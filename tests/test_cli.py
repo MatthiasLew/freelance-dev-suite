@@ -192,7 +192,13 @@ class TestCLI:
 
         analyzed = cli_runner.invoke(main, ["analyze", "JOB-001", "--json"])
         assert analyzed.exit_code == 0, analyzed.output
-        assert json.loads(analyzed.output)["intake"]["tests_passed"] == 5
+        payload = json.loads(analyzed.output)
+        assert payload["intake"]["tests_passed"] == 5
+        stats = cli_runner.invoke(main, ["stats", "JOB-001", "--json"])
+        assert stats.exit_code == 0, stats.output
+        profit = json.loads(stats.output)
+        assert profit["ai_cost_source"] == "estimated"
+        assert profit["ai_costs_pln"] == round(payload["ai_cost"]["cost_pln_expected"], 2) > 0
 
         estimated = cli_runner.invoke(main, ["estimate", "JOB-001", "--json"])
         assert estimated.exit_code == 0, estimated.output

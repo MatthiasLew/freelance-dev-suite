@@ -34,7 +34,9 @@ def _show_session(manager: WorkManager, session: WorkSession) -> None:
     click.echo(f"  Agent/model:  {session.agent} / {session.model or 'not recorded'}")
     click.echo(f"  Time:         {elapsed:.2f} min")
     click.echo(f"  Tokens:       {session.total_tokens}")
-    click.echo(f"  AI cost:      {session.ai_cost_pln:.4f} PLN")
+    cost = session.ai_cost_pln
+    amount = f"{cost:.4f} PLN ({session.ai_cost_source})" if cost is not None else "unavailable"
+    click.echo(f"  AI cost:      {amount}")
     click.echo(f"  Validation:   {session.validation_status}")
     click.echo(f"  Scope:        {session.scope_classification or 'not checked'}")
     if session.related_requirements:
