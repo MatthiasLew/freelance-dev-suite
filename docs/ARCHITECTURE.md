@@ -45,11 +45,11 @@ graph TD
 | Responsibility | Handled By | How it is Handled |
 | :--- | :--- | :--- |
 | Commercial intake, client metadata, budget | `freelance-dev-suite` | `Job`, `packages/intake`, `packages/workspace` |
-| Repository mapping, token budgeting | `ai-dev-cli-tools` | `ai-dev repo-scan`, `ai-dev context` |
+| Repository mapping, token budgeting | `ai-dev-cli-tools` | `ai-dev scan`, `ai-dev context build` |
 | Pricing calculation, quote generation | `freelance-dev-suite` | `packages/estimator` |
-| Codebase syntax & static health checks | `ai-dev-cli-tools` | `ai-dev validate` |
+| Codebase syntax & static health checks | `ai-dev-cli-tools` | `ai-dev check` |
 | Time tracking, profitability, margin | `freelance-dev-suite` | `packages/tracking` |
-| Focused test selection & execution | `ai-dev-cli-tools` | `ai-dev run-tests` |
+| Focused test selection & execution | `ai-dev-cli-tools` | `ai-dev check --mode changed` |
 | Scope creep & extra billable change detection | `freelance-dev-suite` | `packages/scope` |
 | Handoff quality gates, archive generation | `freelance-dev-suite` | `packages/handoff`, `packages/archive` |
 | Local AI assistant tooling (MCP) | `freelance-dev-suite` | `packages/mcp` (Stdio JSON-RPC 2.0) |

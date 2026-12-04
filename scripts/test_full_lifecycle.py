@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import argparse
+import importlib.util
 import json
 import os
 import shlex
@@ -12,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 
-def run(command: list[str], *, cwd: Path, env: dict[str, str]) -> str:
+def run(command: list[str], *, cwd: Path, env: dict[str, str], expected: int = 0) -> str:
     completed = subprocess.run(
         command,
         cwd=cwd,
@@ -23,12 +25,12 @@ def run(command: list[str], *, cwd: Path, env: dict[str, str]) -> str:
         encoding="utf-8",
         errors="replace",
     )
-    if completed.returncode:
+    if completed.returncode != expected:
         raise RuntimeError(
             f"Command failed ({completed.returncode}): {' '.join(command)}\n"
             f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
         )
-    return completed.stdout
+    return completed.stdout or completed.stderr
 
 
 def run_json(command: list[str], *, cwd: Path, env: dict[str, str]) -> dict[str, Any]:
@@ -39,6 +41,9 @@ def run_json(command: list[str], *, cwd: Path, env: dict[str, str]) -> dict[str,
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--without-ai-dev", action="store_true")
+    options = parser.parse_args()
     configured_freelance = os.environ.get("FREELANCE_EXECUTABLE")
     discovered_freelance = shutil.which("freelance")
     freelance = (
@@ -49,8 +54,13 @@ def main() -> None:
         else []
     )
     ai_dev = os.environ.get("AI_DEV_EXECUTABLE") or shutil.which("ai-dev")
-    if not freelance or ai_dev is None:
-        raise SystemExit("Both freelance and ai-dev executables must be installed.")
+    if not freelance:
+        raise SystemExit("The freelance executable must be installed.")
+    if options.without_ai_dev:
+        if ai_dev or importlib.util.find_spec("ai_dev_tools") is not None:
+            raise SystemExit("The fallback test requires an environment without ai-dev.")
+    elif ai_dev is None:
+        raise SystemExit("The ai-dev executable must be installed.")
 
     with tempfile.TemporaryDirectory(prefix="freelance-e2e-") as temporary:
         root = Path(temporary)
@@ -107,6 +117,38 @@ def main() -> None:
             cwd=repository,
             env=environment,
         )
+        if options.without_ai_dev:
+            analysis_error = run(
+                [*freelance, "analyze", "JOB-001", "--json"],
+                cwd=repository,
+                env=environment,
+                expected=1,
+            )
+            start_error = run(
+                [*freelance, "work", "start", "JOB-001", "--task", "Test missing engine"],
+                cwd=repository,
+                env=environment,
+                expected=1,
+            )
+            if (
+                "ai-dev-cli-tools is unavailable"
+                not in " ".join(json.loads(analysis_error)["errors"])
+                or "ai-dev-cli-tools is unavailable" not in start_error
+            ):
+                raise AssertionError("Engine-dependent commands did not report the missing engine.")
+            handoff = run_json(
+                [*freelance, "handoff", "JOB-001", "--force", "--json"],
+                cwd=repository,
+                env=environment,
+            )
+            (technical,) = [
+                check for check in handoff["report"]["checks"] if check["category"] == "Technical"
+            ]
+            if technical["status"] != "PASS" or "pytest executed" not in technical["details"]:
+                raise AssertionError(f"Handoff did not use the local pytest fallback: {technical}")
+            print("Installed base wheel: dependencies are optional and handoff used local pytest.")
+            return
+
         analysis = run_json(
             [*freelance, "analyze", "JOB-001", "--check-mode", "fast", "--json"],
             cwd=repository,
@@ -160,13 +202,25 @@ def main() -> None:
         (repository / "src" / "sample_project" / "__init__.py").write_text(
             "def answer() -> int:\n    return 42\n", encoding="utf-8"
         )
+        finish = [*freelance, "work", "finish", str(session["id"]), "--json"]
+        blocked = json.loads(run(finish, cwd=repository, env=environment, expected=3))
+        if blocked["status"] != "NEEDS_FIX" or blocked["validation_summary"]["tests_failed"] != 1:
+            raise AssertionError(f"Expected one failed test and NEEDS_FIX: {blocked}")
+        resumed = run_json(
+            [*freelance, "work", "resume", str(session["id"]), "--json"],
+            cwd=repository,
+            env=environment,
+        )
+        if resumed["id"] != session["id"] or resumed["status"] != "ACTIVE":
+            raise AssertionError(f"Failed to resume the same work session: {resumed}")
+
         (repository / "tests" / "test_answer.py").write_text(
             "from sample_project import answer\n\n\ndef test_answer() -> None:\n"
             "    assert answer() == 42\n",
             encoding="utf-8",
         )
         finished = run_json(
-            [*freelance, "work", "finish", str(session["id"]), "--json"],
+            finish,
             cwd=repository,
             env=environment,
         )
