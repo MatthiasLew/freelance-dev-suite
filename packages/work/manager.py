@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+from filelock import Timeout
 
 from freelance_cli.config import Config
 from packages.ai_cost.amounts import cost_amount, currency_costs
@@ -63,70 +66,80 @@ class WorkManager:
         job, job_dir, repository = self._job_context(clean_job_id)
         if not task.strip():
             raise ValueError("Work task cannot be empty.")
-        existing = active_work_session(job_dir)
-        if existing:
-            raise ValueError(f"{job.id} already has active session {existing.id}; finish it first.")
+        with ExitStack() as locks:
+            try:
+                locks.enter_context(storage_lock(job_dir / "work" / ".work-start.lock", timeout=0))
+            except Timeout as exc:
+                raise ValueError(f"{job.id} is already starting a work session.") from exc
 
-        time_log = self.timer.get_time_log(job_dir, job.id)
-        if time_log.active_entry:
-            raise ValueError(
-                f"{job.id} already has active timer {time_log.active_entry.id}; stop it first."
+            existing = active_work_session(job_dir)
+            if existing:
+                raise ValueError(
+                    f"{job.id} already has active session {existing.id}; finish it first."
+                )
+
+            time_log = self.timer.get_time_log(job_dir, job.id)
+            if time_log.active_entry:
+                raise ValueError(
+                    f"{job.id} already has active timer {time_log.active_entry.id}; stop it first."
+                )
+
+            specification = self._load_requirements(job_dir)
+            with storage_lock(job_dir / "work" / "scope" / ".scope.lock"):
+                change_id = self.scope.next_change_id(job_dir)
+                scope_item = self.scope.analyze_request(
+                    job_id=job.id,
+                    change_id=change_id,
+                    requested_text=task,
+                    requirements_spec=specification,
+                    hourly_rate_pln=self.workspace.config.pricing.hourly_rate,
+                )
+                self.scope.save_change(scope_item, job_dir)
+
+            baseline = self._telemetry_snapshot(repository)
+            client = agent if agent in {"codex", "claude", "cursor", "generic"} else "generic"
+            prepared = self.ai_dev_runner(
+                repository,
+                "task",
+                "--task",
+                task.strip(),
+                "--mode",
+                "changed",
+                "--profile",
+                "implement",
+                "--client",
+                client,
             )
+            if prepared.get("status") not in {"success", "partial"}:
+                raise RuntimeError("ai-dev could not prepare the work task.")
 
-        specification = self._load_requirements(job_dir)
-        with storage_lock(job_dir / "work" / "scope" / ".scope.lock"):
-            change_id = self.scope.next_change_id(job_dir)
-            scope_item = self.scope.analyze_request(
-                job_id=job.id,
-                change_id=change_id,
-                requested_text=task,
-                requirements_spec=specification,
-                hourly_rate_pln=self.workspace.config.pricing.hourly_rate,
+            timer_entry = self.timer.start_timer(
+                job_dir, job.id, activity=f"work: {task.strip()}", require_new=True
             )
-            self.scope.save_change(scope_item, job_dir)
-
-        baseline = self._telemetry_snapshot(repository)
-        client = agent if agent in {"codex", "claude", "cursor", "generic"} else "generic"
-        prepared = self.ai_dev_runner(
-            repository,
-            "task",
-            "--task",
-            task.strip(),
-            "--mode",
-            "changed",
-            "--profile",
-            "implement",
-            "--client",
-            client,
-        )
-        if prepared.get("status") not in {"success", "partial"}:
-            raise RuntimeError("ai-dev could not prepare the work task.")
-
-        timer_entry = self.timer.start_timer(job_dir, job.id, activity=f"work: {task.strip()}")
-        matched = [str(item) for item in scope_item.matched_existing_requirements]
-        requirements = list(dict.fromkeys([*(related_requirements or []), *matched]))
-        state = prepared.get("summary", {}).get("state", {})
-        fingerprint = state.get("fingerprint") if isinstance(state, dict) else None
-        now = datetime.now().astimezone().isoformat()
-        with storage_lock(self.workspace.config.workspace_path / ".locks" / "work.lock"):
-            session = WorkSession(
-                id=next_work_id(self.workspace.config.workspace_path),
-                job_id=job.id,
-                task=task.strip(),
-                repository=str(repository),
-                agent=agent,
-                model=model or self.workspace.config.default_model,
-                related_requirements=requirements,
-                scope_classification=scope_item.classification,
-                scope_change_id=scope_item.id,
-                timer_entry_ids=[timer_entry.id],
-                context_fingerprint=str(fingerprint) if fingerprint else None,
-                telemetry_baseline=baseline,
-                started_at=now,
-                updated_at=now,
-            )
-            save_work_session(session, job_dir)
-        return session
+            matched = [str(item) for item in scope_item.matched_existing_requirements]
+            requirements = list(dict.fromkeys([*(related_requirements or []), *matched]))
+            state = prepared.get("summary", {}).get("state", {})
+            fingerprint = state.get("fingerprint") if isinstance(state, dict) else None
+            now = datetime.now().astimezone().isoformat()
+            with storage_lock(self.workspace.config.workspace_path / ".locks" / "work.lock"):
+                session = WorkSession(
+                    id=next_work_id(self.workspace.config.workspace_path),
+                    job_id=job.id,
+                    task=task.strip(),
+                    repository=str(repository),
+                    agent=agent,
+                    model=model or self.workspace.config.default_model,
+                    related_requirements=requirements,
+                    scope_classification=scope_item.classification,
+                    scope_change_id=scope_item.id,
+                    timer_entry_ids=[timer_entry.id],
+                    context_fingerprint=str(fingerprint) if fingerprint else None,
+                    telemetry_baseline=baseline,
+                    started_at=now,
+                    updated_at=now,
+                )
+                save_work_session(session, job_dir)
+            return session
 
     def finish(self, work_id: str) -> WorkSession:
         """Validate the repository, stop time tracking, and finalize a session."""
