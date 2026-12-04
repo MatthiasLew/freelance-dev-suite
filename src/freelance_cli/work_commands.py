@@ -7,8 +7,9 @@ from typing import Any
 
 import click
 
+from freelance_cli.output import EXIT_BLOCKED
 from packages.work.manager import WorkManager
-from packages.work.models import WorkSession
+from packages.work.models import WorkSession, WorkStatus
 
 
 def _work_manager() -> WorkManager:
@@ -125,10 +126,12 @@ def work_finish(work_id: str, json_output: bool) -> None:
         return
     if json_output:
         click.echo(json.dumps(_session_payload(manager, session), indent=2, ensure_ascii=False))
-        return
-    color = "green" if session.status == "VERIFIED" else "yellow"
-    click.secho(f"✓ Finished {session.id}: {session.status}", fg=color, bold=True)
-    _show_session(manager, session)
+    else:
+        color = "green" if session.status == WorkStatus.VERIFIED else "yellow"
+        click.secho(f"✓ Finished {session.id}: {session.status}", fg=color, bold=True)
+        _show_session(manager, session)
+    if session.status == WorkStatus.NEEDS_FIX:
+        raise click.exceptions.Exit(EXIT_BLOCKED)
 
 
 @work.command("resume")
