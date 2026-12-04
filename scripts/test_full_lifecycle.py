@@ -154,7 +154,12 @@ def main() -> None:
             cwd=repository,
             env=environment,
         )
-        if analysis.get("intake", {}).get("project_path") != str(repository):
+        reported_path = analysis.get("intake", {}).get("project_path")
+        try:
+            matches = bool(reported_path) and Path(reported_path).samefile(repository)
+        except (OSError, TypeError, ValueError):
+            matches = False
+        if not matches:
             raise AssertionError("Intake analysis did not inspect the sample repository.")
 
         requirements = run_json(
