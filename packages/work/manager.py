@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Callable
 from contextlib import ExitStack
 from datetime import datetime
@@ -16,7 +17,8 @@ from packages.ai_cost.amounts import cost_amount, currency_costs
 from packages.intake.analyzer import _run_ai_dev
 from packages.requirements.models import RequirementsSpec
 from packages.scope.detector import ScopeChangeDetector
-from packages.storage_utils import storage_lock
+from packages.storage_utils import safe_read_json, storage_lock
+from packages.tracking.models import TimeEntry
 from packages.tracking.timer import TimeTracker
 from packages.workspace.manager import WorkspaceManager
 
@@ -143,20 +145,30 @@ class WorkManager:
 
     def finish(self, work_id: str) -> WorkSession:
         """Validate the repository, stop time tracking, and finalize a session."""
-        session, job_dir, repository = self._session_context(work_id)
+        _, job_dir, _ = self._session_context(work_id)
+        with ExitStack() as locks:
+            try:
+                locks.enter_context(storage_lock(job_dir / "work" / ".work-finish.lock", timeout=0))
+            except Timeout as exc:
+                raise ValueError(f"{work_id.upper()} is already being finished.") from exc
+
+            # Reload after acquiring the lock so a competing finish cannot reuse stale state.
+            session, job_dir, repository = self._session_context(work_id)
+            return self._finish_session(session, job_dir, repository)
+
+    def _finish_session(self, session: WorkSession, job_dir: Path, repository: Path) -> WorkSession:
         if session.status != WorkStatus.ACTIVE.value:
             raise ValueError(f"{session.id} is not active; current status is {session.status}.")
 
-        try:
-            validation = self.ai_dev_runner(repository, "check", "--mode", "changed", "--no-cache")
-        except (OSError, RuntimeError, ValueError) as exc:
-            validation = {
-                "status": "failed",
-                "summary": {"first_failure": {"message": str(exc)}},
-                "artifacts": [],
-            }
+        stopped = self._finish_timer(session, job_dir, stop_active=False)
+        if stopped is None or session.validation_status == "not_run":
+            self._record_validation(session, repository)
+            # Keep the result on the ACTIVE session before the timer is durably stopped.
+            save_work_session(session, job_dir)
+        if stopped is None:
+            stopped = self._finish_timer(session, job_dir, stop_active=True)
+            assert stopped is not None
 
-        stopped = self._stop_owned_timer(session, job_dir)
         session.duration_minutes = round(session.duration_minutes + stopped.duration_minutes, 2)
         usage = self._usage_delta(
             session.telemetry_baseline,
@@ -170,8 +182,6 @@ class WorkManager:
         session.ai_costs = dict(usage["estimated_costs"])
         session.ai_cost_pln = usage["ai_cost_pln"]
         session.ai_cost_source = usage["ai_cost_source"]
-        session.validation_status = str(validation.get("status", "failed"))
-        session.validation_summary = self._compact_validation(validation)
         session.status = (
             WorkStatus.VERIFIED.value
             if session.validation_status == "success"
@@ -180,8 +190,26 @@ class WorkManager:
         now = datetime.now().astimezone().isoformat()
         session.updated_at = now
         session.finished_at = now
-        save_work_session(session, job_dir)
+        try:
+            save_work_session(session, job_dir)
+        except OSError as exc:
+            raise OSError(
+                f"Could not save {session.id} after stopping its timer. "
+                f"Retry 'freelance work finish {session.id}': {exc}"
+            ) from exc
         return session
+
+    def _record_validation(self, session: WorkSession, repository: Path) -> None:
+        try:
+            validation = self.ai_dev_runner(repository, "check", "--mode", "changed", "--no-cache")
+        except (OSError, RuntimeError, ValueError) as exc:
+            validation = {
+                "status": "failed",
+                "summary": {"first_failure": {"message": str(exc)}},
+                "artifacts": [],
+            }
+        session.validation_status = str(validation.get("status", "failed"))
+        session.validation_summary = self._compact_validation(validation)
 
     def resume(self, work_id: str) -> WorkSession:
         """Resume a failed session using its acknowledged incremental context."""
@@ -309,13 +337,78 @@ class WorkManager:
         except (OSError, RuntimeError, ValueError):
             return {}
 
-    def _stop_owned_timer(self, session: WorkSession, job_dir: Path) -> Any:
-        active = self.timer.get_time_log(job_dir, session.job_id).active_entry
-        if active is None:
-            raise ValueError(f"No active timer found for {session.id}.")
-        if active.id not in session.timer_entry_ids:
-            raise ValueError(f"Active timer {active.id} does not belong to {session.id}.")
-        return self.timer.stop_timer(job_dir, session.job_id, note=f"Work session {session.id}")
+    def _finish_timer(
+        self, session: WorkSession, job_dir: Path, *, stop_active: bool
+    ) -> TimeEntry | None:
+        if not session.timer_entry_ids:
+            raise ValueError(f"No timer ID recorded for {session.id}.")
+        timer_id = session.timer_entry_ids[-1]
+        note = f"Work session {session.id}"
+        work_dir = job_dir / "work"
+        with storage_lock(work_dir / ".time-log.lock"):
+            try:
+                log = safe_read_json(work_dir / "time-log.json")
+            except FileNotFoundError as exc:
+                raise ValueError(f"No timer log found for {session.id}.") from exc
+            entries = log.get("entries")
+            active = log.get("active_entry")
+            if (
+                log.get("job_id") != session.job_id
+                or not isinstance(entries, list)
+                or any(not isinstance(entry, dict) for entry in entries)
+                or (active is not None and not isinstance(active, dict))
+            ):
+                raise ValueError(f"Invalid timer log for {session.id}.")
+
+            matches = [entry for entry in entries if entry.get("id") == timer_id]
+            if len(matches) > 1 or (
+                matches and active is not None and active.get("id") == timer_id
+            ):
+                raise ValueError(f"Ambiguous timer {timer_id} for {session.id}.")
+            if matches:
+                return self._recover_timer(matches[0], session, note)
+            if active is None:
+                raise ValueError(f"No active or completed timer {timer_id} found for {session.id}.")
+            if (
+                active.get("id") != timer_id
+                or active.get("job_id") != session.job_id
+                or active.get("activity") != f"work: {session.task}"
+            ):
+                raise ValueError(
+                    f"Active timer {active.get('id')} does not belong to {session.id}."
+                )
+            if any(
+                other.id != session.id
+                and other.status == WorkStatus.ACTIVE
+                and timer_id in other.timer_entry_ids
+                for other in list_work_sessions(job_dir)
+            ):
+                raise ValueError(f"Timer {timer_id} is claimed by multiple active work sessions.")
+            if stop_active:
+                return self.timer.stop_timer(job_dir, session.job_id, note=note)
+            return None
+
+    @staticmethod
+    def _recover_timer(data: dict[str, Any], session: WorkSession, note: str) -> TimeEntry:
+        if data.get("job_id") != session.job_id or data.get("note") != note:
+            raise ValueError(f"Completed timer {data.get('id')} does not belong to {session.id}.")
+
+        try:
+            duration = data.get("duration_minutes")
+            if isinstance(duration, bool) or not isinstance(duration, int | float):
+                raise ValueError("Missing or invalid duration")
+            if not math.isfinite(duration) or duration < 0:
+                raise ValueError("Invalid duration")
+            entry = TimeEntry.from_dict(data)
+            if not isinstance(entry.end_time, str):
+                raise ValueError("Missing end time")
+            if datetime.fromisoformat(entry.end_time) < datetime.fromisoformat(entry.start_time):
+                raise ValueError("Timer ended before it started")
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(
+                f"Completed timer {data.get('id')} is invalid for {session.id}."
+            ) from exc
+        return entry
 
     @staticmethod
     def _compact_validation(report: dict[str, Any]) -> dict[str, Any]:

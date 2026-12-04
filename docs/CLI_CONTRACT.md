@@ -22,6 +22,12 @@ For `freelance work finish`, the process exits with `0` for `VERIFIED`, `3` for 
 (for example, an unknown work ID). The same codes apply in text and JSON modes. A
 `NEEDS_FIX` session remains available to `freelance work resume`.
 
+If saving the final session fails after its timer stops, retry `work finish` with the
+same work ID. The command reuses the recorded duration and saved validation result
+when it can identify the completed timer by its ID, job, and work-session note.
+For older interrupted sessions without a saved validation result, it validates
+again. Missing or ambiguous timer records produce an execution error.
+
 ## 2. Structured JSON Output Envelope (`--json`)
 
 Commands using the standard `--json` envelope emit a single JSON object on stdout:
