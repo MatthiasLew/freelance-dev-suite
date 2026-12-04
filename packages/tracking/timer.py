@@ -48,11 +48,18 @@ class TimeTracker:
         job_dir: Path,
         job_id: str,
         activity: str = "development",
+        *,
+        require_new: bool = False,
     ) -> TimeEntry:
-        """Start a new active timer session for a job."""
+        """Start a timer or return the active one unless a new timer is required."""
         with storage_lock(job_dir / "work" / ".time-log.lock"):
             time_log = self.get_time_log(job_dir, job_id)
             if time_log.active_entry:
+                if require_new:
+                    raise ValueError(
+                        f"{job_id} already has active timer {time_log.active_entry.id}; "
+                        "stop it first."
+                    )
                 return time_log.active_entry
 
             highest = 0
