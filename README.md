@@ -154,9 +154,10 @@ fingerprint. Resume sends that fingerprint back as acknowledged state, avoiding 
 reload while still accounting for repository changes. Finish uses `ai-dev check --mode changed`; the
 engine may conservatively expand validation when its dependency mapping is uncertain.
 
-Token and cost fields contain only provider-reported telemetry recorded by `ai-dev-cli-tools` during
-the session. If telemetry contains tokens but no priced cost, the configured model pricing snapshot
-is used. Missing telemetry remains zero instead of being presented as measured usage.
+Usage counters come from `ai-dev telemetry status`. When recorded usage can be priced
+with the configured model rates, the suite can report an estimated cost. An unavailable
+cost is represented by `null` with source `unknown`. See the
+[ai-dev integration guide](docs/AI_DEV_INTEGRATION.md) for engine calls and fallback behavior.
 
 ## Pricing configuration
 
