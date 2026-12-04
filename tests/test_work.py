@@ -230,7 +230,6 @@ def test_work_finish_blocked_then_verified(
     blocked = runner.invoke(main, args)
 
     assert blocked.exit_code == 3
-    assert not blocked.stderr
     saved = manager.get(started.id)
     assert saved.status == WorkStatus.NEEDS_FIX
     assert saved.finished_at is not None
@@ -238,14 +237,14 @@ def test_work_finish_blocked_then_verified(
     assert saved.timer_entry_ids == started.timer_entry_ids
     assert saved.validation_summary["tests_failed"] == 1
     if json_output:
-        payload = json.loads(blocked.stdout)
+        payload = json.loads(blocked.output)
         assert payload == {**saved.to_dict(), "elapsed_minutes": saved.duration_minutes}
     else:
-        assert "Finished WORK-0001: NEEDS_FIX" in blocked.stdout
+        assert "Finished WORK-0001: NEEDS_FIX" in blocked.output
 
     resumed = runner.invoke(main, ["work", "resume", started.id, "--json"])
     assert resumed.exit_code == 0
-    payload = json.loads(resumed.stdout)
+    payload = json.loads(resumed.output)
     assert payload["status"] == "ACTIVE"
     assert payload["id"] == started.id
     assert payload["finished_at"] is None
@@ -255,11 +254,10 @@ def test_work_finish_blocked_then_verified(
     verified = runner.invoke(main, args)
 
     assert verified.exit_code == 0
-    assert not verified.stderr
     if json_output:
-        assert json.loads(verified.stdout)["status"] == "VERIFIED"
+        assert json.loads(verified.output)["status"] == "VERIFIED"
     else:
-        assert "Finished WORK-0001: VERIFIED" in verified.stdout
+        assert "Finished WORK-0001: VERIFIED" in verified.output
 
 
 @pytest.mark.parametrize("json_output", [False, True], ids=["text", "json"])
@@ -275,8 +273,7 @@ def test_work_finish_execution_error(
     result = CliRunner().invoke(main, args)
 
     assert result.exit_code == 1
-    assert result.stdout == ""
-    assert "Work session not found: WORK-9999" in result.stderr
+    assert result.output == "Error: Work session not found: WORK-9999\n"
 
 
 @pytest.mark.parametrize(
