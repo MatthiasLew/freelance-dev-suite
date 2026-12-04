@@ -214,6 +214,71 @@ def test_work_cli_start_status_list_and_finish(
     assert json.loads(finished.output)["status"] == "VERIFIED"
 
 
+@pytest.mark.parametrize("json_output", [False, True], ids=["text", "json"])
+def test_work_finish_blocked_then_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, json_output: bool
+) -> None:
+    fake = FakeAIDev(validation_statuses=["failed", "success"])
+    manager = make_work_manager(tmp_path, fake)
+    monkeypatch.setattr("freelance_cli.work_commands._work_manager", lambda: manager)
+    started = manager.start("JOB-001", "Fix validation")
+    runner = CliRunner()
+    args = ["work", "finish", started.id]
+    if json_output:
+        args.append("--json")
+
+    blocked = runner.invoke(main, args)
+
+    assert blocked.exit_code == 3
+    assert not blocked.stderr
+    saved = manager.get(started.id)
+    assert saved.status == WorkStatus.NEEDS_FIX
+    assert saved.finished_at is not None
+    assert saved.context_fingerprint == started.context_fingerprint
+    assert saved.timer_entry_ids == started.timer_entry_ids
+    assert saved.validation_summary["tests_failed"] == 1
+    if json_output:
+        payload = json.loads(blocked.stdout)
+        assert payload == {**saved.to_dict(), "elapsed_minutes": saved.duration_minutes}
+    else:
+        assert "Finished WORK-0001: NEEDS_FIX" in blocked.stdout
+
+    resumed = runner.invoke(main, ["work", "resume", started.id, "--json"])
+    assert resumed.exit_code == 0
+    payload = json.loads(resumed.stdout)
+    assert payload["status"] == "ACTIVE"
+    assert payload["id"] == started.id
+    assert payload["finished_at"] is None
+    assert payload["timer_entry_ids"] == ["SESSION-001", "SESSION-002"]
+    assert ("--ack-state", saved.context_fingerprint) == fake.calls[-1][-2:]
+
+    verified = runner.invoke(main, args)
+
+    assert verified.exit_code == 0
+    assert not verified.stderr
+    if json_output:
+        assert json.loads(verified.stdout)["status"] == "VERIFIED"
+    else:
+        assert "Finished WORK-0001: VERIFIED" in verified.stdout
+
+
+@pytest.mark.parametrize("json_output", [False, True], ids=["text", "json"])
+def test_work_finish_execution_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, json_output: bool
+) -> None:
+    manager = make_work_manager(tmp_path, FakeAIDev())
+    monkeypatch.setattr("freelance_cli.work_commands._work_manager", lambda: manager)
+    args = ["work", "finish", "WORK-9999"]
+    if json_output:
+        args.append("--json")
+
+    result = CliRunner().invoke(main, args)
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert "Work session not found: WORK-9999" in result.stderr
+
+
 @pytest.mark.parametrize(
     ("before", "after", "expected", "source"),
     [

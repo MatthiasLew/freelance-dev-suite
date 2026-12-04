@@ -17,9 +17,14 @@ The CLI strictly maps command results to standard process exit codes:
 
 ---
 
+For `freelance work finish`, the process exits with `0` for `VERIFIED`, `3` for a saved
+`NEEDS_FIX` session, and `1` if the command fails to produce a session result
+(for example, an unknown work ID). The same codes apply in text and JSON modes. A
+`NEEDS_FIX` session remains available to `freelance work resume`.
+
 ## 2. Structured JSON Output Envelope (`--json`)
 
-Every command supports the `--json` flag. When provided, stdout emits a single valid JSON object formatted as follows:
+Commands using the standard `--json` envelope emit a single JSON object on stdout:
 
 ```json
 {
@@ -35,6 +40,10 @@ Every command supports the `--json` flag. When provided, stdout emits a single v
   "errors": []
 }
 ```
+
+For compatibility, `work finish --json` emits the session object directly for
+`VERIFIED` and `NEEDS_FIX`. Read the exit code from the process. If the command
+fails to produce a session result, it reports the error on stderr as in text mode.
 
 ### Top-Level Envelope Fields:
 - `schema_version`: Version of the CLI envelope contract (currently `"1.0"`).
