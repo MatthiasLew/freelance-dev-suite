@@ -2,9 +2,19 @@
 
 ## Unreleased
 
+## 0.2.2
+
 ### Fixed
 - `doctor` now reports workspace initialization/access failures in text and JSON while retaining environment/tool diagnostics and marking unavailable state verification as incomplete (#4).
 - Unhealthy `doctor --json` results now exit with code 1, matching the JSON envelope.
+- Profitability distinguishes measured, estimated, and unknown AI costs. Unknown cost leaves profit and related metrics unavailable (#5).
+- `work finish` returns exit code 3 after saving a `NEEDS_FIX` result (#6).
+- Concurrent work starts for one job can no longer share a timer (#7).
+- Retrying `work finish` after a failed session write recovers the recorded timer duration once (#8).
+
+### Documentation & Testing
+
+- Document the ai-dev commands and optional fallback. Test the installed wheel lifecycle on Windows and Ubuntu with pinned ai-dev 1.2.2 (#9).
 
 ## 0.2.1 — 2026-09-18
 
