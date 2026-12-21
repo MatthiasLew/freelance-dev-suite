@@ -49,7 +49,7 @@ def register_scope_commands(
         """Analyze client request against baseline scope and calculate surcharge."""
         import json as _json
 
-        from packages.requirements.models import RequirementsSpec
+        from packages.scope.baseline import ScopeBaselineError, resolve_approved_scope
         from packages.scope.detector import ScopeChangeDetector
 
         job_id = job_id.upper()
@@ -69,15 +69,10 @@ def register_scope_commands(
         else:
             content = click.prompt("Paste or enter client request text")
 
-        # Load baseline requirements spec if available
-        spec_path = job_dir / "analysis" / "requirements.json"
-        req_spec: RequirementsSpec | None = None
-        if spec_path.exists():
-            try:
-                with open(spec_path, encoding="utf-8") as f:
-                    req_spec = RequirementsSpec.from_dict(_json.load(f))
-            except (OSError, _json.JSONDecodeError):
-                pass
+        try:
+            baseline = resolve_approved_scope(job_dir, job_id)
+        except ScopeBaselineError as exc:
+            raise click.ClickException(str(exc)) from exc
 
         detector = ScopeChangeDetector()
         with storage_lock(job_dir / "work" / ".scope.lock"):
@@ -86,9 +81,11 @@ def register_scope_commands(
                 job_id=job_id,
                 change_id=change_id,
                 requested_text=content,
-                requirements_spec=req_spec,
+                requirements_spec=baseline.specification,
                 hourly_rate_pln=hourly_rate,
             )
+            change_item.baseline_version = baseline.version
+            change_item.baseline_source = baseline.source
             saved_paths = detector.save_change(change_item, job_dir)
 
         if json_output:
@@ -117,6 +114,10 @@ def register_scope_commands(
 
         click.echo("-" * 65)
         click.echo(f"  Classification:     {change_item.classification}")
+        click.echo(
+            f"  Approved Baseline:   {baseline.version if baseline.version is not None else 'none'}"
+            f" ({baseline.source or 'not recorded'})"
+        )
         click.echo(f"  Additional Hours:   {change_item.estimated_additional_hours:.1f}h")
         click.echo(f"  Estimated AI Cost:  ~{change_item.estimated_ai_cost_pln:.2f} PLN")
         click.secho(

@@ -12,7 +12,7 @@ from typing import Any, TextIO
 
 from freelance_cli import __version__
 from freelance_cli.config import load_config
-from packages.requirements.models import RequirementsSpec
+from packages.scope.baseline import ScopeBaselineError, resolve_approved_scope
 from packages.scope.detector import ScopeChangeDetector
 from packages.security.secrets import assert_safe_path, mask_text
 from packages.storage_utils import safe_read_json, storage_lock
@@ -356,10 +356,10 @@ class FreelanceMcpServer:
             raise ToolInputError("request_text is required")
         rate = float(args.get("hourly_rate", 150.0))
 
-        req_path = job_dir / "analysis" / "requirements.json"
-        spec = None
-        if req_path.exists():
-            spec = RequirementsSpec.from_dict(safe_read_json(req_path))
+        try:
+            baseline = resolve_approved_scope(job_dir, job_id)
+        except ScopeBaselineError as exc:
+            raise ToolInputError(str(exc)) from exc
 
         detector = ScopeChangeDetector()
         with storage_lock(job_dir / "work" / ".scope.lock"):
@@ -368,9 +368,11 @@ class FreelanceMcpServer:
                 job_id=job_id,
                 change_id=change_id,
                 requested_text=text,
-                requirements_spec=spec,
+                requirements_spec=baseline.specification,
                 hourly_rate_pln=rate,
             )
+            item.baseline_version = baseline.version
+            item.baseline_source = baseline.source
             detector.save_change(item, job_dir)
         return {"analyzed": True, "scope_change": item.to_dict()}
 

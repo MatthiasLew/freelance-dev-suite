@@ -34,6 +34,8 @@ class ScopeChangeItem:
     client_proposal_message: str = ""
     created_at: str = field(default_factory=lambda: datetime.now().astimezone().isoformat())
     schema_version: str = "1.0"
+    baseline_version: int | None = None
+    baseline_source: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -53,15 +55,20 @@ class ScopeChangeItem:
             impact_assessment=data.get("impact_assessment", ""),
             client_proposal_message=data.get("client_proposal_message", ""),
             created_at=data.get("created_at", datetime.now().astimezone().isoformat()),
+            baseline_version=data.get("baseline_version"),
+            baseline_source=data.get("baseline_source"),
         )
 
     def to_markdown(self) -> str:
         """Render detailed technical scope analysis."""
+        version = self.baseline_version if self.baseline_version is not None else "not recorded"
+        source = self.baseline_source or "none"
         lines = [
             f"# Scope Change Analysis: {self.id}",
             "",
             f"**Job:** `{self.job_id}`  ",
             f"**Classification:** `{self.classification}`  ",
+            f"**Approved baseline:** {version} ({source})  ",
             f"**Estimated Additional Hours:** `{self.estimated_additional_hours:.1f}h`  ",
             f"**Estimated AI Cost:** `{self.estimated_ai_cost_pln:.2f} PLN`  ",
             f"**Suggested Surcharge:** `{self.suggested_extra_price_pln:.0f} PLN`  ",

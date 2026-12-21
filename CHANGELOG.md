@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Fixed
+- Scope check, work start and MCP scope analysis use the recorded approved requirements version, not unapproved draft edits. Explicit confirmation preserves a snapshot; contradictory or unreadable records require review.
+
 ## 0.2.2
 
 ### Fixed

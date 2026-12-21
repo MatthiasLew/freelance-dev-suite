@@ -76,7 +76,7 @@ freelance work finish WORK-0001
 | `freelance scope check <JOB-ID> [REQ]` | Detect scope changes, estimate extra hours/AI cost & surcharge | ✅ implemented |
 | `freelance scope list <JOB-ID>` | List all analyzed scope changes | ✅ implemented |
 | `freelance scope show <JOB-ID> <CHANGE-ID>` | View scope change impact analysis or client proposal message | ✅ implemented |
-| `freelance scope snapshot <JOB-ID>` | Create a frozen baseline snapshot of requirements spec | ✅ implemented |
+| `freelance scope snapshot <JOB-ID>` | Archive the current requirements version | ✅ implemented |
 | `freelance timer start <JOB-ID>` | Start recording development session | ✅ implemented |
 | `freelance timer stop [JOB-ID]` | Stop active timer session and log duration | ✅ implemented |
 | `freelance timer status [JOB-ID]` | Check active timer session status | ✅ implemented |
@@ -131,6 +131,15 @@ freelance estimate JOB-001 --json
 `freelance work` is the bridge between the business record and actual repository work. A session is
 stored under `<job>/work/sessions/WORK-NNNN.json` and records its task, scope classification, related
 requirements, timer segments, agent/model, provider-reported token usage, cost, and validation result.
+
+Scope checks, work start and MCP scope analysis share the same approved requirements baseline.
+`freelance requirements <JOB-ID> --confirm` archives the confirmed version; draft or CHANGED
+requirements never replace it. The highest explicitly confirmed version is used, not the newest
+file timestamp. Conflicting approved records at the same version, missing approved history when
+a draft exists, or corrupt records require manual review before a scope analysis is saved. To
+confirm a changed scope, mark a new revision with `--changed` then explicitly `--confirm`.
+Saved scope reports identify the version and record used. A job without generated requirements
+continues to estimate a new request as new scope, without claiming an approved baseline.
 
 ```bash
 freelance work start JOB-001 \
