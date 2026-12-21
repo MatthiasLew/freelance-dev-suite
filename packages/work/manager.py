@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 from collections.abc import Callable
 from contextlib import ExitStack
@@ -15,7 +14,7 @@ from filelock import Timeout
 from freelance_cli.config import Config
 from packages.ai_cost.amounts import cost_amount, currency_costs
 from packages.intake.analyzer import _run_ai_dev
-from packages.requirements.models import RequirementsSpec
+from packages.scope.baseline import resolve_approved_scope
 from packages.scope.detector import ScopeChangeDetector
 from packages.storage_utils import safe_read_json, storage_lock
 from packages.tracking.models import TimeEntry
@@ -86,16 +85,18 @@ class WorkManager:
                     f"{job.id} already has active timer {time_log.active_entry.id}; stop it first."
                 )
 
-            specification = self._load_requirements(job_dir)
+            scope_baseline = resolve_approved_scope(job_dir, job.id)
             with storage_lock(job_dir / "work" / "scope" / ".scope.lock"):
                 change_id = self.scope.next_change_id(job_dir)
                 scope_item = self.scope.analyze_request(
                     job_id=job.id,
                     change_id=change_id,
                     requested_text=task,
-                    requirements_spec=specification,
+                    requirements_spec=scope_baseline.specification,
                     hourly_rate_pln=self.workspace.config.pricing.hourly_rate,
                 )
+                scope_item.baseline_version = scope_baseline.version
+                scope_item.baseline_source = scope_baseline.source
                 self.scope.save_change(scope_item, job_dir)
 
             baseline = self._telemetry_snapshot(repository)
@@ -318,16 +319,6 @@ class WorkManager:
         if not repository.is_dir():
             raise ValueError(f"Repository directory does not exist: {repository}")
         return session, job_dir, repository
-
-    def _load_requirements(self, job_dir: Path) -> RequirementsSpec | None:
-        path = job_dir / "analysis" / "requirements.json"
-        if not path.exists():
-            return None
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            return RequirementsSpec.from_dict(data) if isinstance(data, dict) else None
-        except (OSError, ValueError, TypeError, json.JSONDecodeError):
-            return None
 
     def _telemetry_snapshot(self, repository: Path) -> dict[str, Any]:
         try:

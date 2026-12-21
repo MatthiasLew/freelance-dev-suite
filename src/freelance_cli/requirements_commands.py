@@ -190,6 +190,11 @@ def register_requirements_command(
         atomic_write_json(json_path, spec.to_dict())
         atomic_write_text(req_md_path, spec.to_markdown())
         atomic_write_text(checklist_md_path, spec.to_checklist_markdown())
+        if confirm_flag:
+            # Preserve the approved version before later draft edits can replace it.
+            from packages.scope.detector import ScopeChangeDetector
+
+            ScopeChangeDetector().create_snapshot(job_dir, spec)
 
         # Output formatting
         if json_output:

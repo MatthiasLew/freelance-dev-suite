@@ -377,7 +377,7 @@ Pozdrawiam!
         if not snapshots_dir.exists():
             snapshots_dir.mkdir(parents=True, exist_ok=True)
 
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         snapshot_file = snapshots_dir / f"requirements_baseline_{timestamp}.json"
         atomic_write_json(snapshot_file, requirements_spec.to_dict())
         return snapshot_file
