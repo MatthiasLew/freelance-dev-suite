@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -45,6 +47,12 @@ def _scope_content(spec: RequirementsSpec) -> dict[str, Any]:
     for entry in [*data["requirements"], *data["acceptance_criteria"]]:
         entry.pop("completed", None)
     return data
+
+
+def scope_fingerprint(spec: RequirementsSpec) -> str:
+    """Stable identifier for approved scope, excluding checklist progress."""
+    payload = json.dumps(_scope_content(spec), sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def resolve_approved_scope(job_dir: Path, job_id: str) -> ScopeBaseline:

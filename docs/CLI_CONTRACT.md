@@ -79,3 +79,34 @@ Provides a detailed step-by-step technical explanation of the operations that th
 ```bash
 freelance job new --client "Acme" --description "Auth system" --explain
 ```
+
+
+## Acceptance evidence
+
+`freelance handoff JOB-001 --evidence-preview --json` returns
+`data.acceptance_evidence` and `data.template` without creating handoff files,
+starting technical checks or changing the job status. Copy only `data.template`
+to a JSON file outside the project tree. A missing `scope_sha256` or `revision`
+means the binding is unavailable. The template contains every current REQ/AC ID;
+fill each row with `method` (`manual` or `ai-dev-report`), a shareable `reference`,
+`reviewer`, and explicit `decision` (`accepted` / `rejected`). Blank rows are not
+accepted. The scope version and SHA-256 come from the current approved scope
+(snapshot resolver, excluding checklist completion and bookkeeping timestamps).
+The revision is the current exact Git root's clean HEAD.
+
+`freelance handoff JOB-001 --acceptance-evidence evidence.json --json` checks
+matching job, version, scope SHA-256 and revision, unique known IDs, completion
+and explicit reviewer decisions. Missing, rejected, malformed or stale evidence
+blocks packaging (exit 3) even with `--force`. It is checked before technical
+checks and again afterwards if initially valid. A blocked request does not
+replace an earlier package; that earlier package is not revalidated. The report
+and TEST_REPORT.md distinguish `RECORDED_ACCEPTED`, `REJECTED` and `UNVERIFIED`.
+The default legacy handoff continues to work, but reports an unverified evidence
+matrix. Closing a job with the legacy `finish` command is unchanged.
+
+Evidence is a user-supplied claim; the program does not fetch reports, validate
+external URLs or attest test contents, reviewer identity or client consent. The
+Git check does not attest ignored files, runtime dependencies, transient changes
+or byte-level archive identity. `--skip-technical` still skips technical tests.
+Only include references safe for the client-facing report; no evidence file is
+uploaded or raw input copied into the package.
