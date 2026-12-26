@@ -97,6 +97,18 @@ freelance work finish WORK-0001
 | `freelance work finish <WORK-ID>` | Run changed-file validation, stop time tracking, and record actual AI usage | ✅ implemented |
 | `freelance work resume <WORK-ID>` | Resume a `NEEDS_FIX` session with acknowledged incremental context | ✅ implemented |
 | `freelance work list <JOB-ID>` | List the complete development-session history for a job | ✅ implemented |
+
+### Acceptance evidence (optional)
+
+Use `freelance handoff JOB-001 --evidence-preview --json` to retrieve a blank
+`data.template` without creating a package. Save the template (not the whole JSON
+response) in a JSON file outside the project, complete each row with a `manual`
+or `ai-dev-report` method, safe reference, reviewer and `accepted` or `rejected`
+decision, then run `freelance handoff JOB-001 --acceptance-evidence evidence.json`.
+The current scope must be approved and the Git checkout clean. Missing or stale
+claims block this opt-in handoff even with `--force`. The matrix records supplied
+claims, not verified tests or legal client acceptance. See [CLI contract](docs/CLI_CONTRACT.md#acceptance-evidence).
+
 ## Integration with ai-dev-cli-tools
 
 This project uses [ai-dev-cli-tools](https://github.com/MatthiasLew/ai-dev-cli-tools) as the technical engine for:

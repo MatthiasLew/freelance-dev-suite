@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -17,6 +18,11 @@ from .models import HandoffPackage, QualityGateReport
 if TYPE_CHECKING:
     from freelance_cli.models.job import Job
     from packages.requirements.models import RequirementsSpec
+
+
+def _plain_markdown(value: str) -> str:
+    """Present supplied evidence references as text, not Markdown links or markup."""
+    return re.sub(r"([\\`*_{}\[\]<>#+.!|])", r"\\\1", " ".join(value.split()))
 
 
 class HandoffPackager:
@@ -105,7 +111,7 @@ class HandoffPackager:
 
 **Client:** {job.client}  
 **Date:** {timestamp}  
-**Status:** DELIVERED  
+**Status:** PACKAGE PREPARED (not sent)
 
 ---
 
@@ -117,7 +123,7 @@ class HandoffPackager:
 - **Setup & Installation:** [INSTALLATION.md](INSTALLATION.md)
 - **User Guide:** [USER_GUIDE.md](USER_GUIDE.md)
 - **Quality & Test Report:** [TEST_REPORT.md](TEST_REPORT.md)
-- **Verified Requirements:** [REQUIREMENTS.md](REQUIREMENTS.md)
+- **Requirements Checklist:** [REQUIREMENTS.md](REQUIREMENTS.md)
 - **Change History:** [CHANGELOG.md](CHANGELOG.md)
 
 ## Support & Acceptance
@@ -226,6 +232,32 @@ Application behavior can be customized via `.env` file settings and command-line
             lines.append(f"| {c.name} | {icon} `{c.status}` | {c.details} |")
 
         lines.append("")
+        if report.acceptance_evidence is not None:
+            matrix = report.acceptance_evidence
+            lines.extend(
+                [
+                    "## Acceptance evidence (supplied claims)",
+                    "",
+                    f"**Status:** {matrix['status']}",
+                    f"**Approved scope:** {matrix['scope_version']} / {matrix['scope_sha256']}",
+                    f"**Git revision:** {matrix['revision']}",
+                    "Not independent verification or client sign-off.",
+                    matrix["reason"],
+                    "",
+                ]
+            )
+            for row in matrix["rows"]:
+                lines.append(
+                    f"- {_plain_markdown(row['id'])}: {_plain_markdown(row['description'])} "
+                    f"— {row['status']}"
+                )
+                if "reference" in row:
+                    lines.append(
+                        f"  - {row['method']}: {_plain_markdown(row['reference'])} "
+                        f"({_plain_markdown(row['reviewer'])})"
+                    )
+            lines.append("")
+
         all_issues = [(c.name, iss) for c in report.checks for iss in c.issues]
         if all_issues:
             lines.append("## Identified Issues")

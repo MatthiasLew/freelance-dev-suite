@@ -48,6 +48,7 @@ class QualityGateReport:
     overall_status: str = GateStatus.PASS.value
     checks: list[QualityCheckResult] = field(default_factory=list)
     timestamp: str = field(default_factory=lambda: datetime.now().astimezone().isoformat())
+    acceptance_evidence: dict[str, Any] | None = None
 
     @property
     def can_deliver(self) -> bool:
@@ -62,6 +63,11 @@ class QualityGateReport:
             "can_deliver": self.can_deliver,
             "checks": [c.to_dict() for c in self.checks],
             "timestamp": self.timestamp,
+            **(
+                {"acceptance_evidence": self.acceptance_evidence}
+                if self.acceptance_evidence
+                else {}
+            ),
         }
 
     def summary(self) -> str:
@@ -79,6 +85,9 @@ class QualityGateReport:
 
         lines.append("-" * 75)
         lines.append(f"OVERALL QUALITY GATE STATUS: {self.overall_status}")
+
+        if self.acceptance_evidence is not None:
+            lines.append(f"Acceptance evidence: {self.acceptance_evidence['status']}")
 
         # List problems if any
         all_issues = [(c.name, issue) for c in self.checks for issue in c.issues]

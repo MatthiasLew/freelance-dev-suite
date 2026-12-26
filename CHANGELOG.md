@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- Handoff acceptance evidence preview and optional strict evidence matrix bind each requirement and acceptance criterion to an approved scope fingerprint, clean Git revision and supplied reviewer decision. Legacy checklists no longer imply verified evidence. No external report is fetched or independently attested.
+
 ### Fixed
 - Scope check, work start and MCP scope analysis use the recorded approved requirements version, not unapproved draft edits. Explicit confirmation preserves a snapshot; contradictory or unreadable records require review.
 

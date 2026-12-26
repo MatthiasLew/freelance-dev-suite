@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -25,6 +26,16 @@ def register_handoff_commands(
         is_flag=True,
         help="Skip executing slow technical tests / ai-dev check.",
     )
+    @click.option(
+        "--evidence-preview",
+        is_flag=True,
+        help="Show a blank acceptance evidence template without creating a handoff.",
+    )
+    @click.option(
+        "--acceptance-evidence",
+        type=click.Path(path_type=Path, dir_okay=False),
+        help="Require acceptance decisions bound to approved scope and clean Git revision.",
+    )
     @click.option("--no-archive", is_flag=True, help="Do not build release.zip archive.")
     @click.option("--json", "json_output", is_flag=True, help="Output structured JSON.")
     def handoff(
@@ -32,12 +43,17 @@ def register_handoff_commands(
         force: bool,
         skip_tech: bool,
         no_archive: bool,
+        evidence_preview: bool,
+        acceptance_evidence: Path | None,
         json_output: bool,
     ) -> None:
         """Run Quality Gate verification and generate client handoff deliverables."""
         from packages.handoff.checker import QualityGateChecker
+        from packages.handoff.evidence import acceptance_matrix, evidence_template
+        from packages.handoff.models import CheckStatus, GateStatus, QualityCheckResult
         from packages.handoff.packager import HandoffPackager
         from packages.requirements.models import RequirementsSpec
+        from packages.security.secrets import mask_text
 
         job_id = job_id.upper()
         manager = manager_factory()
@@ -62,6 +78,22 @@ def register_handoff_commands(
             else (job_dir / "project" if (job_dir / "project").exists() else job_dir)
         )
 
+        if evidence_preview:
+            if acceptance_evidence is not None:
+                exit_with_error(
+                    "Choose preview or supplied evidence, not both.",
+                    command="handoff",
+                    json_mode=json_output,
+                )
+                return
+            matrix = acceptance_matrix(job_dir, job_id, project_dir)
+            data = {"acceptance_evidence": matrix, "template": evidence_template(matrix)}
+            if json_output:
+                emit_json(data, command="handoff")
+            else:
+                click.echo(mask_text(json.dumps(data, indent=2, ensure_ascii=False)))
+            return
+
         # Load requirements spec if available
         req_spec: RequirementsSpec | None = None
         req_json_path = job_dir / "analysis" / "requirements.json"
@@ -75,27 +107,60 @@ def register_handoff_commands(
         if not json_output:
             click.echo(f"\n🔍 Running Quality Gate for {job_id} ({found_job.client})...\n")
 
+        # Reject unbound evidence before executing potentially expensive tests.
+        matrix = acceptance_matrix(job_dir, job_id, project_dir, acceptance_evidence)
+        evidence_failed = (
+            acceptance_evidence is not None and matrix["status"] != "RECORDED_ACCEPTED"
+        )
         checker = QualityGateChecker()
         report = checker.run_all_checks(
             job_id=job_id,
             project_dir=project_dir,
             requirements_spec=req_spec,
-            skip_technical=skip_tech,
+            skip_technical=skip_tech or evidence_failed,
         )
 
-        if report.overall_status == "BLOCKED" and not force:
+        # Check again after validation: code or requirements may have changed.
+        if not evidence_failed:
+            matrix = acceptance_matrix(job_dir, job_id, project_dir, acceptance_evidence)
+        report.acceptance_evidence = matrix
+        evidence_failed = (
+            acceptance_evidence is not None and matrix["status"] != "RECORDED_ACCEPTED"
+        )
+        if acceptance_evidence is not None:
+            report.checks.append(
+                QualityCheckResult(
+                    category="Requirements",
+                    name="Acceptance Evidence",
+                    status=CheckStatus.FAIL.value if evidence_failed else CheckStatus.PASS.value,
+                    details=matrix["reason"],
+                    issues=[matrix["reason"]] if evidence_failed else [],
+                )
+            )
+        if evidence_failed:
+            report.overall_status = GateStatus.BLOCKED.value
+
+        if report.overall_status == "BLOCKED" and (not force or evidence_failed):
             if json_output:
                 emit_json(
                     data={"report": report.to_dict(), "package": None},
                     command="handoff",
                     status="blocked",
                     exit_code=EXIT_BLOCKED,
-                    errors=["Quality Gate is BLOCKED. Use --force to override."],
+                    errors=[
+                        "Acceptance evidence is incomplete or unbound; correct it before handoff."
+                        if evidence_failed
+                        else "Quality Gate is BLOCKED. Use --force to override."
+                    ],
                 )
             else:
                 click.secho(
                     "✗ Cannot generate handoff package: Quality Gate is BLOCKED. "
-                    "Resolve issues or use --force.",
+                    + (
+                        "Correct acceptance evidence."
+                        if evidence_failed
+                        else "Resolve issues or use --force."
+                    ),
                     fg="red",
                     bold=True,
                 )
@@ -115,7 +180,7 @@ def register_handoff_commands(
         )
 
         # Update job status
-        if found_job.status in {"IN_PROGRESS", "TESTING"}:
+        if found_job.status in {"IN_PROGRESS", "TESTING"} and not evidence_failed:
             manager.update_job_status(job_id, "READY_FOR_HANDOFF", "Deliverables package generated")
 
         if json_output:
